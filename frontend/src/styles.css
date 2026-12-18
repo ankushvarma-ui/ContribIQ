@@ -1,0 +1,71 @@
+/* Theme tokens on top of Bootstrap's own light/dark variables. */
+:root, [data-bs-theme='light'] {
+  --ciq-ok: #146c43;
+  --ciq-ok-bg: #d1e7dd;
+  --ciq-warn: #7a4f01;
+  --ciq-warn-bg: #fff3cd;
+  --ciq-bad: #842029;
+  --ciq-bad-bg: #f8d7da;
+  --ciq-unknown: #41464b;
+  --ciq-unknown-bg: #e2e3e5;
+  --ciq-surface: #f6f8fa;
+  --ciq-skeleton: #e9ecef;
+}
+[data-bs-theme='dark'] {
+  --ciq-ok: #75b798;
+  --ciq-ok-bg: #0f2e22;
+  --ciq-warn: #ffda6a;
+  --ciq-warn-bg: #332701;
+  --ciq-bad: #ea868f;
+  --ciq-bad-bg: #2c0b0e;
+  --ciq-unknown: #c4c8cb;
+  --ciq-unknown-bg: #2b2f32;
+  --ciq-surface: #161b22;
+  --ciq-skeleton: #2b3035;
+}
+
+body {
+  font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  line-height: 1.55;
+}
+main { min-height: 70vh; }
+
+.avail { font-weight: 600; border: 1px solid transparent; }
+.avail-ok { color: var(--ciq-ok); background: var(--ciq-ok-bg); }
+.avail-warn { color: var(--ciq-warn); background: var(--ciq-warn-bg); }
+.avail-bad { color: var(--ciq-bad); background: var(--ciq-bad-bg); }
+.avail-unknown { color: var(--ciq-unknown); background: var(--ciq-unknown-bg); }
+
+.issue-card { transition: border-color .15s; }
+.issue-card:hover { border-color: var(--bs-primary); }
+.issue-card h3 a { text-decoration: none; }
+.issue-card h3 a:hover { text-decoration: underline; }
+
+.factor-label { width: 9.5rem; flex-shrink: 0; }
+.factor-weight { width: 2.5rem; text-align: right; }
+.progress { height: .5rem; }
+
+.skeleton { height: .9rem; border-radius: .25rem; background: var(--ciq-skeleton); animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }
+
+.issue-body, .evidence-excerpt {
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--ciq-surface);
+  border-radius: .375rem;
+  padding: .75rem;
+  font-size: .85rem;
+  max-height: 22rem;
+  overflow: auto;
+}
+.evidence-excerpt { max-height: 14rem; }
+
+.panel { background: var(--ciq-surface); border-radius: .5rem; padding: 1rem; }
+.empty-state { border: 1px dashed var(--bs-border-color); border-radius: .5rem; }
+.hero { padding: 3rem 0 2rem; }
+.hero h1 { font-weight: 700; letter-spacing: -.02em; }
+
+@media (max-width: 575.98px) {
+  .factor-label { width: 7rem; }
+}
