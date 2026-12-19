@@ -1,11 +1,11 @@
+"""What the model must produce, and the strict, size-limited report returned to the backend."""
 from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
 ClaimState = Literal["source_confirmed", "unverified_hypothesis", "insufficient_evidence"]
 
-
-# --- Shape the model is asked to produce (kept free of length constraints for structured outputs) ---
+# ---------- what the model must produce (no length limits: structured outputs do not support them) ----------
 class LlmLocation(BaseModel):
     evidence_id: str
     line: int
@@ -33,7 +33,7 @@ class LlmReport(BaseModel):
     clarification_questions: list[str]
 
 
-# --- Strict shape returned to the backend (bounded sizes) ---
+# ---------- strict, size-limited report returned to the backend ----------
 _ids = Field(default_factory=list, max_length=10)
 
 

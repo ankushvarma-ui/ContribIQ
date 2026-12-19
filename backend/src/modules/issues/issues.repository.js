@@ -1,4 +1,49 @@
-import db from '../../config/database.js';
+// SQL for issues, plus the public JSON shape of an issue.
+import { z } from 'zod';
+import { query } from '../../config/database.js';
+import { skillKeys } from '../../config/taxonomy.js';
+
+// ---------- request parameters ----------
+
+// "a,b,c" -> list of known skill keys. An unknown key is an error, not silently dropped.
+export const skillsParam = z.string().max(1000).optional()
+  .transform((s) => (s ? [...new Set(s.split(',').map((x) => x.trim()).filter(Boolean))] : []))
+  .pipe(z.array(z.string().refine((k) => skillKeys.has(k), 'Unknown skill')).max(40));
+
+export const idParam = z.object({ id: z.coerce.number().int().positive().max(Number.MAX_SAFE_INTEGER) });
+
+// ---------- public shape ----------
+
+/** What the browser sees. Lists leave out the body (it can be large); the detail page includes it. */
+export function presentIssue(i, { withBody = false } = {}) {
+  return {
+    id: Number(i.id),
+    number: i.number,
+    title: i.title,
+    ...(withBody ? { body: i.body } : {}),
+    htmlUrl: i.html_url,
+    state: i.state,
+    labels: i.labels,
+    assignees: i.assignees,
+    commentsCount: i.comments_count,
+    createdAt: i.gh_created_at,
+    updatedAt: i.gh_updated_at,
+    mentionedSkills: i.mentioned_skills,
+    availability: { status: i.availability, reasons: i.availability_reasons, checkedAt: i.availability_checked_at },
+    repository: {
+      id: Number(i.repository_id),
+      fullName: i.repo_full_name,
+      htmlUrl: i.repo_html_url,
+      skills: i.repo_skills,
+      hasContributing: i.repo_has_contributing,
+      hasTestScript: i.repo_has_test_script,
+      pushedAt: i.repo_pushed_at,
+    },
+    syncedAt: i.synced_at,
+  };
+}
+
+// ---------- reads ----------
 
 const ISSUE_COLUMNS = `
   i.id, i.repository_id, i.number, i.title, i.body, i.html_url, i.state, i.labels, i.assignees, i.author_login,
@@ -8,6 +53,77 @@ const ISSUE_COLUMNS = `
   r.pushed_at AS repo_pushed_at, r.has_contributing AS repo_has_contributing, r.contributing_path AS repo_contributing_path,
   r.has_test_script AS repo_has_test_script, r.default_branch AS repo_default_branch, r.synced_at AS repo_synced_at,
   coalesce((SELECT array_agg(DISTINCT t.skill_key) FROM repository_technologies t WHERE t.repository_id = r.id), '{}') AS repo_skills`;
+
+export async function getIssue(id) {
+  const { rows } = await query(`SELECT ${ISSUE_COLUMNS} FROM issues i JOIN repositories r ON r.id = i.repository_id WHERE i.id = $1 AND r.is_private = false`, [id]);
+  return rows[0] ?? null;
+}
+
+export async function getActivity(issueId) {
+  const { rows } = await query('SELECT events_raw, fetched_at FROM issue_activity WHERE issue_id = $1', [issueId]);
+  return rows[0] ?? null;
+}
+
+/** Open issues where the issue or its repository uses one of the skills (input for ranking). */
+// Bot issues (dependency dashboards, release trackers) are not contribution opportunities.
+const NOT_BOT = "COALESCE(i.author_login, '') NOT LIKE '%[bot]'";
+
+export async function listCandidates(skills, limit) {
+  const { rows } = await query(
+    `SELECT ${ISSUE_COLUMNS} FROM issues i JOIN repositories r ON r.id = i.repository_id
+      WHERE i.state='open' AND r.is_private=false AND r.is_archived=false AND ${NOT_BOT}
+        AND (i.mentioned_skills && $1::text[]
+             OR EXISTS (SELECT 1 FROM repository_technologies t WHERE t.repository_id = r.id AND t.skill_key = ANY($1::text[])))
+      ORDER BY i.gh_updated_at DESC LIMIT $2`,
+    [skills, limit],
+  );
+  return rows;
+}
+
+export async function search({ q, skills, availability, labelled, repository, limit, offset }) {
+  const where = ["i.state='open'", 'r.is_private=false', 'r.is_archived=false', NOT_BOT];
+  const params = [];
+  const p = (v) => { params.push(v); return `$${params.length}`; }; // adds a bound parameter
+  let rank = 'NULL::real';
+  if (q) {
+    const ref = p(q);
+    where.push(`i.search_doc @@ websearch_to_tsquery('english', ${ref})`);
+    rank = `ts_rank(i.search_doc, websearch_to_tsquery('english', ${ref}))`;
+  }
+  if (skills?.length) {
+    const ref = p(skills);
+    where.push(`(i.mentioned_skills && ${ref}::text[] OR EXISTS (SELECT 1 FROM repository_technologies t WHERE t.repository_id=r.id AND t.skill_key = ANY(${ref}::text[])))`);
+  }
+  if (availability?.length) where.push(`i.availability = ANY(${p(availability)}::text[])`);
+  if (labelled === 'labelled') where.push('cardinality(i.labels) > 0');
+  if (labelled === 'unlabelled') where.push('cardinality(i.labels) = 0');
+  if (repository) where.push(`r.full_name = ${p(repository)}`);
+  const { rows } = await query(
+    `SELECT ${ISSUE_COLUMNS}, ${rank} AS text_rank, count(*) OVER() AS total
+       FROM issues i JOIN repositories r ON r.id=i.repository_id
+      WHERE ${where.join(' AND ')}
+      ORDER BY text_rank DESC NULLS LAST, i.gh_updated_at DESC, i.id
+      LIMIT ${p(limit)} OFFSET ${p(offset)}`,
+    params,
+  );
+  return { total: Number(rows[0]?.total ?? 0), rows };
+}
+
+/** Other issues in the same repository that share title words (past discussion, earlier fixes). */
+export async function relatedIssues(repositoryId, issueId, title, limit = 5) {
+  // Only [a-z0-9] words, so the joined to_tsquery string cannot contain query syntax.
+  const words = [...new Set(title.toLowerCase().match(/[a-z0-9]{4,}/g) ?? [])].slice(0, 8);
+  if (!words.length) return [];
+  const { rows } = await query(
+    `SELECT id, number, title, html_url, state FROM issues
+      WHERE repository_id=$1 AND id<>$2 AND search_doc @@ to_tsquery('english', $3)
+      ORDER BY (state='closed') DESC, ts_rank(search_doc, to_tsquery('english', $3)) DESC LIMIT $4`,
+    [repositoryId, issueId, words.join(' | '), limit],
+  );
+  return rows;
+}
+
+// ---------- writes (used by the sync) ----------
 
 export async function upsertIssue(client, repositoryId, i) {
   const { rows } = await client.query(
@@ -25,7 +141,7 @@ export async function upsertIssue(client, repositoryId, i) {
   return rows[0];
 }
 
-/** Mark previously-open issues that disappeared from a COMPLETE open-issue listing as closed. */
+/** After a COMPLETE open-issue listing: any stored open issue not in it is no longer open. */
 export async function closeMissing(client, repositoryId, openGithubIds) {
   const { rowCount } = await client.query(
     "UPDATE issues SET state='closed', synced_at=now() WHERE repository_id=$1 AND state='open' AND NOT (github_id = ANY($2::bigint[]))",
@@ -34,84 +150,34 @@ export async function closeMissing(client, repositoryId, openGithubIds) {
   return rowCount;
 }
 
+/** Mark issues GitHub reported as closed. */
+export async function markClosed(client, repositoryId, githubIds) {
+  const { rowCount } = await client.query(
+    "UPDATE issues SET state='closed', synced_at=now() WHERE repository_id=$1 AND state='open' AND github_id = ANY($2::bigint[])",
+    [repositoryId, githubIds],
+  );
+  return rowCount;
+}
+
+/** Oldest time we last saw one of this repository's issues open (null if none are stored as open). */
+export async function oldestOpenSync(repositoryId) {
+  const { rows } = await query("SELECT min(synced_at) AS at FROM issues WHERE repository_id=$1 AND state='open'", [repositoryId]);
+  return rows[0]?.at ?? null;
+}
+
 export async function saveAvailability(issueId, { status, reasons }, events) {
   if (events) {
-    await db.query(
+    await query(
       `INSERT INTO issue_activity (issue_id, events_raw, fetched_at) VALUES ($1,$2,now())
        ON CONFLICT (issue_id) DO UPDATE SET events_raw=EXCLUDED.events_raw, fetched_at=now()`,
       [issueId, JSON.stringify(events)],
     );
   }
-  // Without fresh events, never overwrite an observed status with "unknown"; only a new assignee
-  // (positive evidence from the issue record itself) may override it.
-  await db.query(
+  // Without fresh events, keep a status we already observed; only a new assignee may replace it.
+  await query(
     `UPDATE issues SET availability=$2, availability_reasons=$3,
             availability_checked_at = CASE WHEN $4 THEN now() ELSE availability_checked_at END
       WHERE id=$1 AND ($4 OR availability_checked_at IS NULL OR $2 = 'likely_occupied')`,
     [issueId, status, JSON.stringify(reasons), Boolean(events)],
   );
-}
-
-export async function getIssue(id) {
-  const { rows } = await db.query(`SELECT ${ISSUE_COLUMNS} FROM issues i JOIN repositories r ON r.id = i.repository_id WHERE i.id = $1 AND r.is_private = false`, [id]);
-  return rows[0] ?? null;
-}
-
-export async function getActivity(issueId) {
-  const { rows } = await db.query('SELECT events_raw, fetched_at FROM issue_activity WHERE issue_id = $1', [issueId]);
-  return rows[0] ?? null;
-}
-
-/** Candidate pool for ranking: open issues where the issue or its repository involves a selected skill. */
-export async function listCandidates(skills, poolSize) {
-  const { rows } = await db.query(
-    `SELECT ${ISSUE_COLUMNS} FROM issues i JOIN repositories r ON r.id = i.repository_id
-      WHERE i.state='open' AND r.is_private=false AND r.is_archived=false
-        AND (i.mentioned_skills && $1::text[]
-             OR EXISTS (SELECT 1 FROM repository_technologies t WHERE t.repository_id = r.id AND t.skill_key = ANY($1::text[])))
-      ORDER BY i.gh_updated_at DESC LIMIT $2`,
-    [skills, poolSize],
-  );
-  return rows;
-}
-
-export async function search({ q, skills, availability, labelled, repository, limit, offset }) {
-  const where = ["i.state='open'", 'r.is_private=false', 'r.is_archived=false'];
-  const params = [];
-  const p = (v) => { params.push(v); return `$${params.length}`; };
-  let rank = 'NULL::real';
-  if (q) {
-    const ref = p(q);
-    where.push(`i.search_doc @@ websearch_to_tsquery('english', ${ref})`);
-    rank = `ts_rank(i.search_doc, websearch_to_tsquery('english', ${ref}))`;
-  }
-  if (skills?.length) {
-    const ref = p(skills);
-    where.push(`(i.mentioned_skills && ${ref}::text[] OR EXISTS (SELECT 1 FROM repository_technologies t WHERE t.repository_id=r.id AND t.skill_key = ANY(${ref}::text[])))`);
-  }
-  if (availability?.length) where.push(`i.availability = ANY(${p(availability)}::text[])`);
-  if (labelled === 'labelled') where.push('cardinality(i.labels) > 0');
-  if (labelled === 'unlabelled') where.push('cardinality(i.labels) = 0');
-  if (repository) where.push(`r.full_name = ${p(repository)}`);
-  const sql = `SELECT ${ISSUE_COLUMNS}, ${rank} AS text_rank, count(*) OVER() AS total
-                 FROM issues i JOIN repositories r ON r.id=i.repository_id
-                WHERE ${where.join(' AND ')}
-                ORDER BY text_rank DESC NULLS LAST, i.gh_updated_at DESC, i.id
-                LIMIT ${p(limit)} OFFSET ${p(offset)}`;
-  const { rows } = await db.query(sql, params);
-  return { total: Number(rows[0]?.total ?? 0), rows: rows.map(({ total, ...r }) => r) };
-}
-
-/** Closed issues in the same repository that share words with this one (historical context). */
-export async function relatedIssues(repositoryId, issueId, title, limit = 5) {
-  // Keywords are reduced to [a-z0-9] so the OR-joined to_tsquery string cannot carry tsquery syntax.
-  const words = [...new Set((title.toLowerCase().match(/[a-z0-9]{4,}/g) ?? []))].slice(0, 8);
-  if (!words.length) return [];
-  const { rows } = await db.query(
-    `SELECT id, number, title, html_url, state FROM issues
-      WHERE repository_id=$1 AND id<>$2 AND search_doc @@ to_tsquery('english', $3)
-      ORDER BY (state='closed') DESC, ts_rank(search_doc, to_tsquery('english', $3)) DESC LIMIT $4`,
-    [repositoryId, issueId, words.join(' | '), limit],
-  );
-  return rows;
 }

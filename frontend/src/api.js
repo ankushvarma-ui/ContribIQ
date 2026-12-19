@@ -1,8 +1,9 @@
+// Every call to the backend goes through this one Axios instance: same-origin /api, session cookie sent automatically.
 import axios from 'axios';
 
-// Single Axios instance: every API call goes through here (same-origin /api, cookie session).
 const http = axios.create({ baseURL: '/api', withCredentials: true, timeout: 30000 });
 
+/** Text to show the user for a failed call. */
 export function errorMessage(err) {
   if (err?.response?.data?.error?.message) return err.response.data.error.message;
   if (err?.code === 'ECONNABORTED') return 'The request timed out. Please try again.';
@@ -11,18 +12,18 @@ export function errorMessage(err) {
 }
 
 const data = (p) => p.then((r) => r.data);
-const csv = (a) => (a?.length ? a.join(',') : undefined);
+const csv = (list) => (list?.length ? list.join(',') : undefined);
 
 const api = {
   me: () => data(http.get('/auth/me')),
-  logout: () => http.post('/auth/logout'),
+  logout: () => data(http.post('/auth/logout')),
   loginUrl: '/api/auth/github/login',
   status: () => data(http.get('/status')),
   skills: () => data(http.get('/skills')),
   profile: () => data(http.get('/users/me')),
-  saveProfile: (p) => data(http.put('/users/me', p)),
+  saveProfile: (profile) => data(http.put('/users/me', profile)),
   exportUrl: '/api/users/me/export',
-  deleteAccount: () => http.delete('/users/me'),
+  deleteAccount: () => data(http.delete('/users/me')),
   repositories: () => data(http.get('/repositories')),
   recommendations: ({ skills, seed, includeOccupied }) =>
     data(http.get('/recommendations', { params: { skills: csv(skills), seed, includeOccupied: includeOccupied ? '1' : undefined } })),
@@ -33,8 +34,8 @@ const api = {
   analyze: (issueId) => data(http.post('/analysis', { issueId })),
   latestAnalysis: (issueId) => data(http.get('/analysis', { params: { issueId } })),
   bookmarks: () => data(http.get('/bookmarks')),
-  bookmark: (id, note) => http.put(`/bookmarks/${id}`, note ? { note } : {}),
-  unbookmark: (id) => http.delete(`/bookmarks/${id}`),
+  bookmark: (id, note) => data(http.put(`/bookmarks/${id}`, note ? { note } : {})),
+  unbookmark: (id) => data(http.delete(`/bookmarks/${id}`)),
   feedback: (issueId, kind, comment) => data(http.post('/feedback', { issueId, kind, comment: comment || undefined })),
 };
 

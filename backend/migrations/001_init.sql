@@ -22,7 +22,7 @@ CREATE TABLE sessions (
 CREATE INDEX sessions_user_idx ON sessions(user_id);
 CREATE INDEX sessions_expires_idx ON sessions(expires_at);
 
--- Skill keys come from the versioned taxonomy file (src/config/taxonomy.js), not a table.
+-- Skill keys come from the versioned taxonomy file (src/taxonomy.js), not a table.
 CREATE TABLE user_skills (
   user_id   BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   skill_key TEXT NOT NULL CHECK (skill_key ~ '^[a-z0-9][a-z0-9.+#-]{0,63}$'),

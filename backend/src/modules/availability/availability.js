@@ -24,11 +24,14 @@ export function computeAvailability(issue, events, now = new Date()) {
     return { status: 'unknown', reasons: [{ code: 'not_checked', text: 'Comments and linked pull requests have not been checked yet' }] };
   }
 
+  // Only pull requests in this repository count; forks and other projects often just mention the issue.
+  const repoPrefix = issue.html_url?.match(/^https:\/\/github\.com\/[^/]+\/[^/]+\//i)?.[0].toLowerCase();
   let openPr = false;
   let competition = false;
   for (const ev of events) {
     if (ev.event === 'cross-referenced' && ev.source?.issue?.pull_request) {
       const src = ev.source.issue;
+      if (repoPrefix && !String(src.html_url).toLowerCase().startsWith(repoPrefix)) continue;
       if (src.state === 'open') {
         openPr = true;
         reasons.push({ code: 'open_pr', text: `Open pull request #${src.number} references this issue`, url: src.html_url });

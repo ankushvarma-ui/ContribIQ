@@ -1,6 +1,28 @@
 import { createHash } from 'node:crypto';
-import config from '../../config/ranking.js';
 import { matchSkills } from '../skills/matching.js';
+
+// Ranking settings. Scores only order issues; they are NOT a chance of success.
+// Each factor is 0..1, multiplied by its weight, then added up.
+export const config = {
+  weights: {
+    technical: 0.30,
+    clarity: 0.15,
+    contributingDocs: 0.08,
+    availability: 0.17,
+    reproduction: 0.10,
+    repoActivity: 0.10,
+    tests: 0.05,
+    lowInterest: 0.05, // fewer other ContribIQ users looking at it => higher
+  },
+  availabilityValue: { potentially_available: 1, unknown: 0.5, possible_competition: 0.25, likely_occupied: 0 },
+  congestion: { windowDays: 7, penaltyPerViewer: 0.03, maxPenalty: 0.25 },
+  diversity: { maxPerRepository: 2 },
+  issueMaxAgeDays: 730,
+  candidatePoolSize: 300,
+  // Skill-graph expansion bounds (provisional; see docs/DECISIONS.md D15).
+  graph: { maxDepth: 2, maxNodes: 50, timeoutMs: 500, relationTypes: ['builds_on', 'requires_runtime'] },
+  defaultLimit: 20,
+};
 
 const DAY = 86400000;
 const clamp = (x) => Math.max(0, Math.min(1, x));
@@ -35,12 +57,12 @@ export function activityScore(pushedAt, now) {
 const triState = (v) => (v === true ? 1 : v === false ? 0 : 0.5); // null/undefined = unknown
 
 /** Score one candidate. Returns null when a hard eligibility filter excludes it. */
-export function scoreIssue(issue, { userSkills, now = new Date(), includeOccupied = false, otherViewers = 0 }) {
+export function scoreIssue(issue, { userSkills, relatedSkills, now = new Date(), includeOccupied = false, otherViewers = 0 }) {
   if (issue.state !== 'open' || issue.repo_is_archived || issue.repo_is_private) return null;
   if (!includeOccupied && issue.availability === 'likely_occupied') return null;
   if ((now - new Date(issue.gh_updated_at)) / DAY > config.issueMaxAgeDays) return null;
 
-  const match = matchSkills(userSkills, { mentioned: issue.mentioned_skills ?? [], repoTech: issue.repo_skills ?? [] });
+  const match = matchSkills(userSkills, { mentioned: issue.mentioned_skills ?? [], repoTech: issue.repo_skills ?? [] }, relatedSkills);
   if (!match.eligible) return null;
 
   const w = config.weights;
@@ -68,10 +90,10 @@ const tiebreak = (seed, id) => createHash('sha256').update(`${seed}:${id}`).dige
  * Deterministic ranking: same inputs + same viewerSeed => same order.
  * viewerSeed spreads equally-scored issues differently per user so everyone does not get the same list.
  */
-export function rankIssues(candidates, { userSkills, viewerSeed = 'anon', now = new Date(), includeOccupied = false, viewersByIssue = new Map(), limit = config.defaultLimit }) {
+export function rankIssues(candidates, { userSkills, relatedSkills, viewerSeed = 'anon', now = new Date(), includeOccupied = false, viewersByIssue = new Map(), limit = config.defaultLimit }) {
   const scored = [];
   for (const issue of candidates) {
-    const r = scoreIssue(issue, { userSkills, now, includeOccupied, otherViewers: viewersByIssue.get(issue.id) ?? 0 });
+    const r = scoreIssue(issue, { userSkills, relatedSkills, now, includeOccupied, otherViewers: viewersByIssue.get(issue.id) ?? 0 });
     if (r) scored.push({ issue, ...r, tb: tiebreak(viewerSeed, issue.id) });
   }
   // Scores within 0.02 are treated as equally suitable; the per-viewer tiebreak orders them.

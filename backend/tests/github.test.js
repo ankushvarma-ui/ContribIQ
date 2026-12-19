@@ -1,9 +1,16 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { ghGet, ghPaginate, isValidRepoName, rateState, GitHubRateLimitError } from '../src/integrations/github/client.js';
-import { issueSchema, parseEach } from '../src/integrations/github/schemas.js';
+import { ghGet, ghPaginate, isValidRepoName, rateState, GitHubRateLimitError, issueSchema, parseEach } from '../src/integrations/github/client.js';
 import { normalizeIssue, decodeManifest, hasRealTestScript, contributingPath } from '../src/modules/repositories/sync.service.js';
 
-const httpError = (status, headers = {}) => Object.assign(new Error(`HTTP ${status}`), { status, response: { headers } });
+// A fake fetch that returns these responses in order (the last one repeats).
+function fakeFetch(...responses) {
+  let i = 0;
+  return vi.fn(async () => {
+    const r = responses[Math.min(i++, responses.length - 1)];
+    if (r instanceof Error) throw r;
+    return new Response(r.body === undefined ? null : JSON.stringify(r.body), { status: r.status ?? 200, headers: { 'content-type': 'application/json', ...r.headers } });
+  });
+}
 
 beforeEach(() => { rateState.remaining = null; rateState.resetAt = null; });
 
@@ -13,49 +20,62 @@ describe('GitHub client', () => {
     for (const bad of ['a/../b', 'a', 'a/b/c', '../x', 'a b/c', 'https://github.com/a/b']) expect(isValidRepoName(bad), bad).toBe(false);
   });
 
-  it('retries transient 5xx errors a bounded number of times', async () => {
-    const client = { request: vi.fn().mockRejectedValue(httpError(502)) };
-    await expect(ghGet('/x', {}, { client, retries: 2 })).rejects.toThrow('HTTP 502');
-    expect(client.request).toHaveBeenCalledTimes(3);
+  it('only calls api.github.com and sends params as a query string', async () => {
+    const fetchImpl = fakeFetch({ body: { ok: true } });
+    await ghGet('/repos/a/b', { state: 'open' }, { fetchImpl });
+    expect(fetchImpl.mock.calls[0][0]).toBe('https://api.github.com/repos/a/b?state=open');
+  });
+
+  it('retries 5xx errors a bounded number of times', async () => {
+    const fetchImpl = fakeFetch({ status: 502 });
+    await expect(ghGet('/x', {}, { fetchImpl, retries: 2 })).rejects.toThrow('GitHub returned 502');
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
   });
 
   it('does not retry 4xx errors', async () => {
-    const client = { request: vi.fn().mockRejectedValue(httpError(404)) };
-    await expect(ghGet('/x', {}, { client })).rejects.toThrow('HTTP 404');
-    expect(client.request).toHaveBeenCalledTimes(1);
+    const fetchImpl = fakeFetch({ status: 404 });
+    await expect(ghGet('/x', {}, { fetchImpl })).rejects.toMatchObject({ status: 404 });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
   it('stops on rate limit without retrying and blocks later calls until reset', async () => {
     const reset = String(Math.floor(Date.now() / 1000) + 600);
-    const client = { request: vi.fn().mockRejectedValue(httpError(403, { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': reset })) };
-    await expect(ghGet('/x', {}, { client })).rejects.toBeInstanceOf(GitHubRateLimitError);
-    await expect(ghGet('/y', {}, { client })).rejects.toBeInstanceOf(GitHubRateLimitError);
-    expect(client.request).toHaveBeenCalledTimes(1);
+    const fetchImpl = fakeFetch({ status: 403, headers: { 'x-ratelimit-resource': 'core', 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': reset } });
+    await expect(ghGet('/x', {}, { fetchImpl })).rejects.toBeInstanceOf(GitHubRateLimitError);
+    await expect(ghGet('/y', {}, { fetchImpl })).rejects.toBeInstanceOf(GitHubRateLimitError);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not let the small search quota block normal calls', async () => {
+    const reset = String(Math.floor(Date.now() / 1000) + 600);
+    const searchEmpty = fakeFetch({ body: { items: [] }, headers: { 'x-ratelimit-resource': 'search', 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': reset } });
+    await ghGet('/search/issues', { q: 'x' }, { fetchImpl: searchEmpty });
+    expect(rateState.remaining).toBeNull();
+    await expect(ghGet('/repos/a/b', {}, { fetchImpl: fakeFetch({ body: {} }) })).resolves.toMatchObject({ notModified: false });
   });
 
   it('treats 304 as not modified (conditional request)', async () => {
-    const client = { request: vi.fn().mockRejectedValue(httpError(304)) };
-    const r = await ghGet('/x', {}, { client, etag: '"abc"' });
+    const fetchImpl = fakeFetch({ status: 304 });
+    const r = await ghGet('/x', {}, { fetchImpl, etag: '"abc"' });
     expect(r.notModified).toBe(true);
-    expect(client.request.mock.calls[0][1].headers['if-none-match']).toBe('"abc"');
+    expect(fetchImpl.mock.calls[0][1].headers['if-none-match']).toBe('"abc"');
   });
 
   it('paginates until there is no next link and flags truncation at maxPages', async () => {
-    const page = (n, next) => ({ data: Array.from({ length: n }, (_, i) => ({ i })), headers: next ? { link: '<x>; rel="next"' } : {} });
-    const client = { request: vi.fn().mockResolvedValueOnce(page(2, true)).mockResolvedValueOnce(page(1, false)) };
-    const r = await ghPaginate('/x', {}, { client, perPage: 2, maxPages: 5 });
+    const page = (n, next) => ({ body: Array.from({ length: n }, (_, i) => ({ i })), headers: next ? { link: '<x>; rel="next"' } : {} });
+    const r = await ghPaginate('/x', {}, { fetchImpl: fakeFetch(page(2, true), page(1, false)), perPage: 2, maxPages: 5 });
     expect(r.items).toHaveLength(3);
     expect(r.truncated).toBe(false);
 
-    const always = { request: vi.fn().mockResolvedValue(page(2, true)) };
-    const t = await ghPaginate('/x', {}, { client: always, perPage: 2, maxPages: 2 });
+    const always = fakeFetch(page(2, true));
+    const t = await ghPaginate('/x', {}, { fetchImpl: always, perPage: 2, maxPages: 2 });
     expect(t.truncated).toBe(true);
-    expect(always.request).toHaveBeenCalledTimes(2);
+    expect(always).toHaveBeenCalledTimes(2);
   });
 
   it('surfaces a failure in the middle of pagination instead of returning partial data as complete', async () => {
-    const client = { request: vi.fn().mockResolvedValueOnce({ data: [{}, {}], headers: { link: 'rel="next"' } }).mockRejectedValue(httpError(404)) };
-    await expect(ghPaginate('/x', {}, { client, perPage: 2 })).rejects.toThrow();
+    const fetchImpl = fakeFetch({ body: [{}, {}], headers: { link: 'rel="next"' } }, { status: 404 });
+    await expect(ghPaginate('/x', {}, { fetchImpl, perPage: 2 })).rejects.toThrow();
   });
 });
 

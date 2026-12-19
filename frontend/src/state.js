@@ -31,7 +31,11 @@ export const localSkills = {
 };
 export function viewerSeed() {
   let s = localStorage.getItem('ciq_seed');
-  if (!s) { s = crypto.randomUUID(); localStorage.setItem('ciq_seed', s); }
+  if (!s) {
+    // randomUUID only exists on HTTPS or localhost; getRandomValues works everywhere.
+    s = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+    localStorage.setItem('ciq_seed', s);
+  }
   return s;
 }
 

@@ -61,8 +61,10 @@ export default function App() {
   const reloadMe = useCallback(async () => {
     try {
       const m = await api.me();
+      // Load the profile before marking "loaded", so pages never see a signed-in user with no skills yet.
+      const p = m.user ? (await api.profile()).profile : null;
+      setProfile(p);
       setMe({ ...m, loaded: true });
-      setProfile(m.user ? (await api.profile()).profile : null);
     } catch {
       setMe({ user: null, authEnabled: false, loaded: true });
     }

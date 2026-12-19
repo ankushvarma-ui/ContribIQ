@@ -3,23 +3,29 @@ import request from 'supertest';
 
 // In-memory stand-in for PostgreSQL: each test installs a handler(sql, params) => rows.
 const dbState = { handler: () => [], calls: [] };
-vi.mock('../src/config/database.js', () => {
+vi.mock('../src/config/database.js', async (importOriginal) => {
+  const { markUnavailable } = await importOriginal(); // same error classification as the real module
   const query = vi.fn(async (sql, params) => {
     dbState.calls.push({ sql, params });
-    const out = await dbState.handler(sql, params ?? []);
-    return Array.isArray(out) ? { rows: out, rowCount: out.length } : out;
+    try {
+      const out = await dbState.handler(sql, params ?? []);
+      return Array.isArray(out) ? { rows: out, rowCount: out.length } : out;
+    } catch (err) {
+      throw markUnavailable(err);
+    }
   });
-  return { default: { query, withTransaction: async (fn) => fn({ query }), pool: { end: async () => {} } } };
+  return { query, withTransaction: async (fn) => fn({ query }), pool: { end: async () => {} }, markUnavailable };
 });
 
 const { default: app } = await import('../src/app.js');
-const { default: env } = await import('../src/config/env.js');
+const { default: config } = await import('../src/config/env.js');
 const { hashSessionId } = await import('../src/middlewares/auth.middleware.js');
 
 const ORIGIN = 'http://localhost:5173';
 const SID_A = 'a'.repeat(43);
 const SID_B = 'b'.repeat(43);
-const users = { [hashSessionId(SID_A)]: { id: 1, login: 'alice' }, [hashSessionId(SID_B)]: { id: 2, login: 'bob' } };
+const SID_C = 'c'.repeat(43);
+const users = { [hashSessionId(SID_A)]: { id: 1, login: 'alice' }, [hashSessionId(SID_B)]: { id: 2, login: 'bob' }, [hashSessionId(SID_C)]: { id: 3, login: 'carol' } };
 const cookie = (sid) => `ciq_session=${sid}`;
 
 const ISSUE = {
@@ -46,7 +52,7 @@ function baseHandler(sql, params) {
 beforeEach(() => {
   dbState.handler = baseHandler;
   dbState.calls = [];
-  env.aiEnabled = true;
+  config.aiEnabled = true;
   vi.unstubAllGlobals();
 });
 
@@ -71,7 +77,7 @@ describe('platform', () => {
   });
 
   it('unexpected errors do not leak SQL or stack traces', async () => {
-    dbState.handler = () => { throw new Error('syntax error at or near "SELECT secret FROM x"'); };
+    dbState.handler = () => { throw Object.assign(new Error('syntax error at or near "SELECT secret FROM x"'), { code: '42601' }); };
     const r = await request(app).get('/api/issues/search');
     expect(r.status).toBe(500);
     expect(JSON.stringify(r.body)).not.toMatch(/SELECT|secret/);
@@ -113,6 +119,15 @@ describe('input validation and injection', () => {
     expect(big.status).toBe(413);
     const bad = await request(app).post('/api/feedback').set('Origin', ORIGIN).set('Cookie', cookie(SID_A)).set('Content-Type', 'application/json').send('{oops');
     expect(bad.status).toBe(400);
+  });
+
+  it('search results leave out issue bodies; the detail page includes them', async () => {
+    dbState.handler = (sql, p) => (sql.includes('count(*) OVER()') ? [{ ...ISSUE, total: 1 }] : baseHandler(sql, p));
+    const list = await request(app).get('/api/issues/search');
+    expect(list.body.items[0].title).toBe(ISSUE.title);
+    expect(list.body.items[0]).not.toHaveProperty('body');
+    const detail = await request(app).get('/api/issues/10');
+    expect(detail.body.issue.body).toBe(ISSUE.body);
   });
 
   it('recommendations need skills', async () => {
@@ -201,6 +216,19 @@ describe('GitHub quota protection', () => {
   });
 });
 
+describe('evidence storage', () => {
+  it('locks the issue before replacing its evidence, so two refreshes cannot interleave', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 404 })));
+    dbState.handler = (sql, p) => (sql.includes('FROM issue_evidence') && !dbState.calls.some((c) => c.sql.includes('INSERT INTO issue_evidence')) ? [] : baseHandler(sql, p));
+    const r = await request(app).get('/api/issues/10/evidence').set('Cookie', cookie(SID_A));
+    expect(r.status).toBe(200);
+    const sqls = dbState.calls.map((c) => c.sql);
+    const lock = sqls.findIndex((q) => q.includes('pg_advisory_xact_lock'));
+    expect(lock).toBeGreaterThan(-1);
+    expect(lock).toBeLessThan(sqls.findIndex((q) => q.startsWith('DELETE FROM issue_evidence')));
+  });
+});
+
 describe('authorization (IDOR)', () => {
   it('bookmark queries are always scoped to the signed-in user', async () => {
     await request(app).get('/api/bookmarks').set('Cookie', cookie(SID_B));
@@ -245,7 +273,7 @@ describe('AI analysis is optional and untrusted', () => {
   const aiReturns = (body, status = 200) => vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify(body), { status })));
 
   it('core evidence and guidance still work when AI is disabled', async () => {
-    env.aiEnabled = false;
+    config.aiEnabled = false;
     const r = await post();
     expect(r.status).toBe(201);
     expect(r.body.analysis.status).toBe('unavailable');
@@ -262,8 +290,14 @@ describe('AI analysis is optional and untrusted', () => {
   it('sends a bearer token and no user identity or GitHub credentials to the AI service', async () => {
     aiReturns(goodReport);
     await post();
-    const [url, init] = fetch.mock.calls[0];
+    const [url, init] = fetch.mock.calls.find(([u]) => String(u).includes('/internal/v1/analyze'));
     expect(String(url)).toContain('/internal/v1/analyze');
+    // The only other call is the readiness check, which sends nothing.
+    for (const [u, i] of fetch.mock.calls.filter(([u]) => !String(u).includes('/internal/v1/analyze'))) {
+      expect(String(u)).toMatch(/\/ready$/);
+      expect(i?.body).toBeUndefined();
+      expect(i?.headers).toBeUndefined();
+    }
     expect(init.headers.Authorization).toMatch(/^Bearer x{40}$/);
     expect(init.body).not.toMatch(/alice|ciq_session|github_pat|ghp_/);
   });
@@ -289,6 +323,12 @@ describe('AI analysis is optional and untrusted', () => {
     expect((await post()).body.analysis.rejection_reason).toMatch(/file that is not in the evidence/);
   });
 
+  it('shows an AI-service refusal (422) as rejected, not unavailable', async () => {
+    aiReturns({ detail: 'rejected' }, 422);
+    const r = await request(app).post('/api/analysis').set('Origin', ORIGIN).set('Cookie', cookie(SID_C)).send({ issueId: 10 });
+    expect(r.body.analysis.status).toBe('rejected');
+  });
+
   it('rejects source-confirmed claims with no evidence', async () => {
     const r0 = structuredClone(goodReport); r0.report.claims[0] = { text: 'It is definitely X', state: 'source_confirmed', evidence_ids: [] };
     aiReturns(r0);
@@ -305,7 +345,7 @@ describe('AI analysis is optional and untrusted', () => {
   });
 
   it('enforces the per-user AI request limit', async () => {
-    env.aiEnabled = false;
+    config.aiEnabled = false;
     let last;
     for (let i = 0; i < 11; i++) last = await post();
     expect(last.status).toBe(429);

@@ -41,6 +41,22 @@ const taxonomy = [
   { key: 'github-actions', label: 'GitHub Actions', category: 'tool', aliases: ['github actions', 'workflow file', '.github/workflows'] },
 ];
 
+// Reviewed, directed skill edges: [from, to, type, weight]. Knowing `from` suggests adjacent familiarity with `to`.
+// Used only to widen retrieval with weaker, labelled hints; direct skill evidence always ranks first.
+export const SKILL_POLICY_VERSION = 'skills-2026-12-19';
+export const relationships = [
+  ['typescript', 'javascript', 'builds_on', 0.8],
+  ['nodejs', 'javascript', 'builds_on', 0.6],
+  ['react', 'javascript', 'builds_on', 0.6],
+  ['vue', 'javascript', 'builds_on', 0.6],
+  ['nextjs', 'react', 'builds_on', 0.7],
+  ['express', 'nodejs', 'requires_runtime', 0.7],
+  ['fastify', 'nodejs', 'requires_runtime', 0.7],
+  ['jest', 'testing', 'builds_on', 0.5],
+  ['vitest', 'testing', 'builds_on', 0.5],
+  ['mocha', 'testing', 'builds_on', 0.5],
+];
+
 export const contributionTypes = ['bug_fix', 'feature', 'documentation', 'tests', 'refactor', 'performance'];
 export const skillKeys = new Set(taxonomy.map((t) => t.key));
 export default taxonomy;

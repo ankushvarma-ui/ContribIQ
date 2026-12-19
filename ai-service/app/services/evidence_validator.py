@@ -1,28 +1,26 @@
+"""Checks a model answer against the evidence that was sent. Any broken rule rejects the whole report."""
 import re
 
 from app.schemas.request import AnalysisRequest
 from app.schemas.response import AnalysisReport
 
 PATH_RE = re.compile(r"(?<![\w/.-])((?:[\w@.-]+/)+[\w.-]+\.(?:js|mjs|cjs|jsx|ts|tsx|json|md|css|html))(?![\w])")
-
-
 SOURCE_KINDS = {"source_snippet", "file_reference", "contributing_doc"}
 
 
 class ReportRejected(Exception):
-    pass
+    """The model answered, but the answer broke the evidence rules."""
 
 
 def validate_report(report: AnalysisReport, req: AnalysisRequest) -> AnalysisReport:
-    """Reject reports that cite unsupplied evidence, out-of-range lines or files not in the evidence.
-    A valid reference is necessary, not sufficient: it does not make the claim true."""
+    """Reject answers that cite evidence we did not send, lines outside it, or files not in it.
+    A valid citation shows where a claim points; it does not make the claim true."""
     by_id = {e.id: e for e in req.evidence}
     known_paths = {e.path for e in req.evidence if e.path}
     issue_text = req.issue.body + "\n" + "\n".join(e.excerpt for e in req.evidence if not e.path)
 
     for c in report.claims:
-        unknown = [i for i in c.evidence_ids if i not in by_id]
-        if unknown:
+        if any(i not in by_id for i in c.evidence_ids):
             raise ReportRejected("claim cites evidence that was not supplied")
         if c.state != "insufficient_evidence" and not c.evidence_ids:
             raise ReportRejected("technical claim has no evidence reference")

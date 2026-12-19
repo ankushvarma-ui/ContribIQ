@@ -44,6 +44,7 @@ export default function IssueCard({ issue, score, factors, weights, match }) {
           <div className="small">
             <span className="text-body-secondary">Mentioned in issue: </span><SkillChips keys={match.issueMatched} labels={skillLabels} variant="primary" empty="none of your skills" />
             {match.repoMatched.length > 0 && <><span className="text-body-secondary ms-2">Repo uses: </span><SkillChips keys={match.repoMatched} labels={skillLabels} /></>}
+            {match.graphMatched?.length > 0 && <div className="text-body-secondary">Related to your skills (a hint, not a match): {match.graphMatched.map((g) => g.path.map((k) => skillLabels[k] ?? k).join(' → ')).join('; ')}</div>}
           </div>
         )}
         <div className="small text-body-secondary mt-1">

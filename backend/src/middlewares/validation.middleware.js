@@ -1,7 +1,8 @@
-import AppError from '../utils/AppError.js';
+// Request validation with zod.
+import { AppError } from '../utils/AppError.js';
 
-// validate({ body, query, params }) — parsed values replace the raw ones on req.valid.
-export default function validate(schemas) {
+/** validate({ params, query, body }) with zod schemas; the cleaned values go to req.valid. */
+export function validate(schemas) {
   return (req, res, next) => {
     req.valid = {};
     for (const part of ['params', 'query', 'body']) {
@@ -9,7 +10,7 @@ export default function validate(schemas) {
       const result = schemas[part].safeParse(req[part] ?? {});
       if (!result.success) {
         const details = result.error.issues.map((i) => ({ path: [part, ...i.path].join('.'), message: i.message }));
-        return next(new AppError(400, 'VALIDATION_ERROR', 'Invalid request', details));
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid request', details);
       }
       req.valid[part] = result.data;
     }

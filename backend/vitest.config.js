@@ -5,7 +5,8 @@ export default defineConfig({
     environment: 'node',
     env: {
       NODE_ENV: 'test',
-      DATABASE_URL: 'postgres://test:test@127.0.0.1:1/none',
+      // Real-database tests use TEST_DATABASE_URL (a database whose name ends in _test); the other tests fake the database.
+      DATABASE_URL: process.env.TEST_DATABASE_URL || 'postgres://test:test@127.0.0.1:1/none',
       FRONTEND_ORIGIN: 'http://localhost:5173',
       GITHUB_CLIENT_ID: 'test-client',
       GITHUB_CLIENT_SECRET: 'test-secret',

@@ -5,8 +5,8 @@ import anthropic
 import httpx
 import pytest
 
-from app.providers.anthropic_provider import AnthropicProvider
 from app.providers.base import ProviderError
+from app.providers.claude_provider import ClaudeProvider
 from app.schemas.response import LlmReport
 
 REPORT = LlmReport(summary="s", claims=[], investigation_steps=[], learning_requirements=[], clarification_questions=[])
@@ -25,7 +25,7 @@ class StubMessages:
 
 def provider(response=None, error=None, fallback=True):
     stub = StubMessages(response, error)
-    return AnthropicProvider("claude-opus-5-5", fallback, client=SimpleNamespace(messages=stub)), stub
+    return ClaudeProvider("claude-opus-5-5", fallback, client=SimpleNamespace(messages=stub)), stub
 
 
 def run(p):

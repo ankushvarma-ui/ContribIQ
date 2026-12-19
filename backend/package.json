@@ -10,13 +10,11 @@
     "migrate": "node --env-file-if-exists=.env scripts/migrate.js",
     "sync": "node --env-file-if-exists=.env scripts/sync.js",
     "lint": "node scripts/check-syntax.js",
-    "test": "vitest run"
+    "test": "node --env-file-if-exists=.env node_modules/vitest/vitest.mjs run"
   },
   "dependencies": {
-    "@octokit/rest": "^22.0.1",
-    "cookie-parser": "^1.4.7",
+    "@octokit/core": "^7.0.8",
     "express": "^5.1.0",
-    "helmet": "^8.1.0",
     "pg": "^8.16.0",
     "zod": "^4.1.0"
   },

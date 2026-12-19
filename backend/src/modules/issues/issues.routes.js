@@ -1,16 +1,18 @@
+// Issue search, issue detail, availability refresh and evidence.
 import { Router } from 'express';
 import { z } from 'zod';
-import validate from '../../middlewares/validation.middleware.js';
-import rateLimit from '../../middlewares/rateLimit.middleware.js';
-import AppError from '../../utils/AppError.js';
-import * as issues from './issues.repository.js';
-import { presentIssue, skillsParam, idParam } from './issues.presenter.js';
+import { AppError } from '../../utils/AppError.js';
+import { rateLimit } from '../../middlewares/rateLimit.middleware.js';
+import { requireAuth } from '../../middlewares/auth.middleware.js';
+import { validate } from '../../middlewares/validation.middleware.js';
+import { isValidRepoName } from '../../integrations/github/client.js';
 import { matchSkills } from '../skills/matching.js';
+import { expandSkills } from '../skills/skillGraph.repository.js';
+import * as issues from './issues.repository.js';
+import { presentIssue, skillsParam, idParam } from './issues.repository.js';
 import { refreshAvailability } from '../repositories/sync.service.js';
 import { getEvidence } from '../evidence/evidence.service.js';
-import { isValidRepoName } from '../../integrations/github/client.js';
 import { getProfile } from '../users/users.service.js';
-import { requireAuth } from '../../middlewares/auth.middleware.js';
 
 const router = Router();
 const AVAILABILITY = ['potentially_available', 'possible_competition', 'likely_occupied', 'unknown'];
@@ -29,15 +31,10 @@ const searchQuery = z.object({
 });
 
 router.get('/search', rateLimit({ max: 120 }), validate({ query: searchQuery }), async (req, res) => {
-  const { page, pageSize, ...f } = req.valid.query;
-  const { total, rows } = await issues.search({ ...f, limit: pageSize, offset: (page - 1) * pageSize });
-  res.json({ total, page, pageSize, items: rows.map(presentIssue) });
+  const { page, pageSize, ...filters } = req.valid.query;
+  const { total, rows } = await issues.search({ ...filters, limit: pageSize, offset: (page - 1) * pageSize });
+  res.json({ total, page, pageSize, items: rows.map((r) => presentIssue(r)) });
 });
-
-async function userSkills(req, fromQuery) {
-  if (fromQuery.length) return fromQuery;
-  return req.user ? (await getProfile(req.user.id))?.skills ?? [] : [];
-}
 
 async function loadIssue(id) {
   const issue = await issues.getIssue(id);
@@ -45,7 +42,7 @@ async function loadIssue(id) {
   return issue;
 }
 
-/** Refresh availability from GitHub if stale; on GitHub failure keep the cached value and say so. */
+/** Re-check availability on GitHub when older than 15 minutes. If GitHub fails, keep the old value and say so. */
 async function freshAvailability(issue, force) {
   const age = issue.availability_checked_at ? Date.now() - new Date(issue.availability_checked_at) : Infinity;
   if (!force && age < STALE_MS) return { stale: false };
@@ -60,15 +57,18 @@ async function freshAvailability(issue, force) {
   }
 }
 
-// Only signed-in users trigger GitHub calls, so anonymous traffic cannot drain the shared token quota.
+// Only signed-in users cause GitHub calls, so anonymous traffic cannot use up the shared GitHub quota.
 router.get('/:id', validate({ params: idParam, query: z.object({ skills: skillsParam }) }), async (req, res) => {
   const issue = await loadIssue(req.valid.params.id);
   const refresh = req.user ? await freshAvailability(issue, false) : { stale: false, cachedOnly: true };
-  const skills = await userSkills(req, req.valid.query.skills);
+  let skills = req.valid.query.skills;
+  if (!skills.length && req.user) skills = (await getProfile(req.user.id))?.skills ?? [];
   res.json({
-    issue: presentIssue(issue),
+    issue: presentIssue(issue, { withBody: true }),
     availabilityRefresh: refresh,
-    match: skills.length ? matchSkills(skills, { mentioned: issue.mentioned_skills, repoTech: issue.repo_skills }) : null,
+    match: skills.length
+      ? matchSkills(skills, { mentioned: issue.mentioned_skills, repoTech: issue.repo_skills }, (await expandSkills(skills)).related)
+      : null,
   });
 });
 
@@ -80,7 +80,8 @@ router.post('/:id/availability/refresh', requireAuth, rateLimit({ max: 20, key: 
 
 router.get('/:id/evidence', rateLimit({ max: 30 }), validate({ params: idParam, query: z.object({ refresh: z.enum(['0', '1']).default('0') }) }), async (req, res) => {
   const issue = await loadIssue(req.valid.params.id);
-  res.json(await getEvidence(issue, { refresh: req.valid.query.refresh === '1' && Boolean(req.user), remote: Boolean(req.user) }));
+  const signedIn = Boolean(req.user);
+  res.json(await getEvidence(issue, { refresh: signedIn && req.valid.query.refresh === '1', remote: signedIn }));
 });
 
 export default router;

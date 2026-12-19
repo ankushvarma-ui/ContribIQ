@@ -1,4 +1,20 @@
-# Test Report — 2026-12-16
+# Test Report
+
+## Re-run after the simplification rewrite — 2026-12-18
+| Suite | Command | Result |
+|---|---|---|
+| Backend syntax | `npm run lint` | 32/32 files OK |
+| Backend unit + API + sync (Vitest + Supertest, mocked DB/GitHub/AI) | `npm test` | **76 passed, 0 failed** (69 before + 7 new for findings 1, 2, 3, 4, 6, 7 and the GitHub URL check) |
+| AI service | `pytest -q` | **20 passed, 0 failed** |
+| Frontend build | `npm run build` | success (JS 261 kB / 80 kB gzip; was 319 kB with Axios) |
+| Dependency audit | `npm audit` backend + frontend | 0 vulnerabilities |
+
+Test changes: imports moved to the new paths; GitHub client tests now fake `fetch` instead of Octokit; the API test's
+fake database now applies the real `markUnavailable`, and its "unexpected SQL error" fixture got a real SQLSTATE code
+(`42601`), as PostgreSQL always sends one. No assertion was removed or weakened.
+Still not executed: everything under "Not executed (blocked)" below.
+
+## First run — 2026-12-16
 
 ## Executed results
 | Suite | Command | Result |
@@ -38,5 +54,25 @@ a dedicated rate-limit test was added. No assertion was weakened.
 - **Migrations, sync and all SQL against real PostgreSQL**: the local server requires a password that was not provided.
 - **Real LLM call**: no provider credentials configured; the adapter is tested with a stubbed SDK client only.
 - **GitHub OAuth end-to-end**: no OAuth App configured.
-- **Docker Compose**: Docker daemon not running.
+- **Docker**: removed on request (2026-12-18). The project runs directly on Node, Python and a local PostgreSQL.
 - **Mobile layout**: built with Bootstrap responsive grid and collapsible filters/nav, but not visually verified at phone width.
+
+## Accuracy check on real GitHub issues (2026-12-19)
+
+12 open issues from expressjs/express, axios/axios and vitejs/vite were labelled by hand and compared with the availability rules.
+
+| | Before | After |
+|---|---|---|
+| Availability status matches the hand label | 9 / 12 | 11 / 12 (the miss is a bot issue, now hidden from lists) |
+
+Fixes: pull requests in forks or other repositories no longer count as work on the issue (`modules/availability/availability.js`, test in `engines.test.js`); issues opened by bots (`*[bot]`, e.g. Renovate dashboards) are left out of recommendations and search (`modules/issues/issues.repository.js`).
+
+Not measured: the AI report itself (`AI_PROVIDER=none`, no API key) and the 11 PostgreSQL integration tests (the `contribiq` database login is rejected).
+
+## Revised spec switch (2026-12-19)
+- backend `npm run lint`: 40/40 files OK; `npm test`: 5 files, **93 passed** (includes 15 real-PostgreSQL tests on `contribiq_test`).
+- ai-service `pytest -q`: **34 passed** (adds Ollama provider, config gating, no-fallback, daily limit).
+- frontend `npm run build`: OK; `npm audit`: 0 vulnerabilities (backend and frontend).
+- Live: Octokit client against api.github.com (repo, conditional 304, one issues page); new backend on port 4001 against the
+  local `contribiq` database: readiness, repositories, recommendations with skill-graph paths, search, issue detail, evidence.
+- Not run: a real Ollama or Claude call; browser check of the UI against the new backend (the old backend process on port 4000 was not restarted).

@@ -5,18 +5,18 @@ from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_app
-from app.providers.base import LlmProvider, ProviderError
-from app.schemas.response import LlmReport
-from app.services.issue_explainer import build_user_prompt
+from app.providers.base import ProviderError
 from app.schemas.request import AnalysisRequest
+from app.schemas.response import LlmReport
+from app.services.analysis_service import Busy
+from app.services.issue_explainer import build_user_prompt
 
 TOKEN = "t" * 40
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
 
 
 def settings(**kw):
-    base = dict(service_token=TOKEN, llm_provider="none", model="claude-opus-5-5", max_request_bytes=120_000,
-                inference_timeout_s=2, max_concurrency=1, use_refusal_fallback=False)
+    base = dict(service_token=TOKEN, max_request_bytes=120_000, inference_timeout_s=2, max_concurrency=1, use_refusal_fallback=False)
     base.update(kw)
     return Settings(**base)
 
@@ -34,7 +34,7 @@ def good_report(**over):
     return r
 
 
-class FakeProvider(LlmProvider):
+class FakeProvider:
     name = "fake"
 
     def __init__(self, result=None, error=None, delay=0.0):
@@ -137,8 +137,7 @@ def test_prompt_wraps_untrusted_text_as_data():
 
 def test_concurrency_is_bounded():
     app = create_app(settings(max_concurrency=1), provider=FakeProvider(good_report(), delay=0.3))
-    from app.schemas.request import AnalysisRequest as R
-    from app.services.analysis_service import Busy
+    R = AnalysisRequest
 
     async def run():
         svc = app.state.analysis
@@ -149,3 +148,18 @@ def test_concurrency_is_bounded():
         await first
 
     asyncio.run(run())
+
+
+def test_env_file_is_read_but_shell_values_win(tmp_path, monkeypatch):
+    from app.config import load_env_file
+    env = tmp_path / ".env"
+    env.write_text("# comment\nCIQ_A=from-file\nCIQ_B=from-file\nCIQ_EMPTY=\n", encoding="utf-8")
+    monkeypatch.setenv("CIQ_B", "from-shell")
+    monkeypatch.delenv("CIQ_A", raising=False)
+    monkeypatch.delenv("CIQ_EMPTY", raising=False)
+    load_env_file(env)
+    import os
+    assert os.environ["CIQ_A"] == "from-file"
+    assert os.environ["CIQ_B"] == "from-shell"
+    assert "CIQ_EMPTY" not in os.environ
+    monkeypatch.delenv("CIQ_A")

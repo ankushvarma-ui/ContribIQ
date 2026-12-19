@@ -1,6 +1,9 @@
+"""What the Express backend sends: one issue and its numbered evidence items."""
 from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
+
+# ---------- request from the backend ----------
 
 EvidenceKind = Literal[
     "issue_description", "error_message", "stack_frame", "code_block", "identifier",

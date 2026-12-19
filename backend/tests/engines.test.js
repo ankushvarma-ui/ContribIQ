@@ -2,8 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { detectMentions, repoTechnologies, matchSkills } from '../src/modules/skills/matching.js';
 import { computeAvailability, isClaimComment } from '../src/modules/availability/availability.js';
 import { rankIssues, scoreIssue, clarityScore } from '../src/modules/recommendations/ranking.js';
-import { extractFromIssue, isSafeRepoPath, snippetWindow } from '../src/modules/evidence/extract.js';
-import { buildGuidance } from '../src/modules/evidence/guidance.js';
+import { extractFromIssue, isSafeRepoPath, snippetWindow, buildGuidance } from '../src/modules/evidence/extract.js';
 
 const NOW = new Date('2026-12-01T00:00:00Z');
 const daysAgo = (d) => new Date(NOW - d * 86400000).toISOString();
@@ -39,6 +38,17 @@ describe('technology matching', () => {
     expect(m.inferredPrerequisites).toEqual(['javascript']);
     expect(m.eligible).toBe(true);
   });
+  it('skill-graph hints are weaker than direct matches and reported separately', () => {
+    const related = new Map([['nodejs', { path: ['express', 'nodejs'], depth: 1, weight: 0.7 }]]);
+    const direct = matchSkills(['nodejs'], { mentioned: ['nodejs'], repoTech: [] });
+    const viaGraph = matchSkills(['express'], { mentioned: ['nodejs'], repoTech: [] }, related);
+    expect(viaGraph.eligible).toBe(true);
+    expect(viaGraph.issueMatched).toEqual([]);
+    expect(viaGraph.graphMatched).toEqual([{ skill: 'nodejs', path: ['express', 'nodejs'], depth: 1, weight: 0.7 }]);
+    expect(viaGraph.missingFromProfile).toEqual(['nodejs']); // a hint never proves competence
+    expect(viaGraph.score).toBeLessThan(direct.score);
+    expect(matchSkills(['express'], { mentioned: ['nodejs'], repoTech: [] }).eligible).toBe(false); // no graph, no hint
+  });
   it('is not eligible without any overlap', () => {
     expect(matchSkills(['vue'], { mentioned: ['react'], repoTech: ['javascript'] }).eligible).toBe(false);
   });
@@ -55,6 +65,13 @@ describe('availability', () => {
   it('open linked PR means likely occupied', () => {
     const ev = [{ event: 'cross-referenced', source: { issue: { number: 9, state: 'open', html_url: 'https://github.com/a/b/pull/9', pull_request: { merged_at: null } } } }];
     expect(computeAvailability(open, ev, NOW).status).toBe('likely_occupied');
+  });
+  it('pull requests from forks or other repositories do not count', () => {
+    const issue = { ...open, html_url: 'https://github.com/a/b/issues/1' };
+    const pr = (url, state, merged_at = null) => ({ event: 'cross-referenced', source: { issue: { number: 9, state, html_url: url, updated_at: NOW.toISOString(), pull_request: { merged_at } } } });
+    expect(computeAvailability(issue, [pr('https://github.com/fork/b/pull/9', 'open')], NOW).status).toBe('potentially_available');
+    expect(computeAvailability(issue, [pr('https://github.com/a/docs/pull/2', 'closed', '2026-01-01')], NOW).status).toBe('potentially_available');
+    expect(computeAvailability(issue, [pr('https://github.com/A/B/pull/3', 'open')], NOW).status).toBe('likely_occupied');
   });
   it('recent claim comment means possible competition; stale claim does not', () => {
     expect(computeAvailability(open, [{ event: 'commented', body: "Hi, I'd like to work on this!", created_at: daysAgo(3), user: { login: 'x' } }], NOW).status).toBe('possible_competition');
@@ -168,5 +185,16 @@ describe('database error classification', () => {
     expect(markUnavailable(Object.assign(new Error('auth'), { code: '28P01' })).dbUnavailable).toBe(true);
     expect(markUnavailable(Object.assign(new Error('down'), { code: '57P01' })).dbUnavailable).toBe(true);
     expect(markUnavailable(Object.assign(new Error('syntax'), { code: '42601' })).dbUnavailable).toBeUndefined();
+  });
+});
+
+describe('settings', () => {
+  it('treats empty values from .env (KEY=) as not set instead of failing startup', async () => {
+    const { parseConfig } = await import('../src/config/env.js');
+    const { config, errors } = parseConfig({ AI_SERVICE_URL: '', AI_SERVICE_TOKEN: '', GITHUB_TOKEN: '', PORT: '' });
+    expect(errors).toBeUndefined();
+    expect(config.aiEnabled).toBe(false);
+    expect(config.PORT).toBe(4000);
+    expect(parseConfig({ AI_SERVICE_TOKEN: 'too-short' }).errors).toEqual(['AI_SERVICE_TOKEN']);
   });
 });

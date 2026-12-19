@@ -1,6 +1,9 @@
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
+from app.providers.base import ProviderError
+from app.services.issue_explainer import PROMPT_VERSION
+
 router = APIRouter()
 
 
@@ -11,6 +14,14 @@ async def health():
 
 @router.get("/ready")
 async def ready(request: Request):
-    if request.app.state.analysis.ready:
-        return {"status": "ready", "provider": request.app.state.analysis.provider.name}
-    return JSONResponse({"status": "not_ready", "reason": "no LLM provider configured"}, status_code=503)
+    analysis = request.app.state.analysis
+    if not analysis.ready:
+        return JSONResponse({"status": "not_ready", "reason": "no AI provider configured"}, status_code=503)
+    check = getattr(analysis.provider, "check", None)
+    if check:
+        try:
+            await check()
+        except ProviderError as e:
+            return JSONResponse({"status": "not_ready", "reason": str(e)}, status_code=503)
+    provider = analysis.provider
+    return {"status": "ready", "provider": provider.name, "model": getattr(provider, "model", ""), "prompt_version": PROMPT_VERSION}

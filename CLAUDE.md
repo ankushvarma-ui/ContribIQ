@@ -3,9 +3,10 @@
 Read first: `docs/TRACK.md` (status and next action), then `docs/DECISIONS.md` and `docs/ARCHITECTURE.md`.
 
 ## Stack constraints (do not change without approval)
-- Frontend: React (JS only), Bootstrap 5, custom CSS, Axios (only via `frontend/src/api.js`), Vite. No TS, Tailwind, UI kits or router libraries.
-- Backend: Node/Express ESM, `pg` Pool, zod, Octokit. No ORMs. Default exports for modules; SQL lives in `*.repository.js` (or in small route files) and is always parameterised.
-- AI: `ai-service/` FastAPI + Pydantic, provider behind `app/providers/base.py`. No LangChain, embeddings, vector DBs, training or agents. The AI service never talks to the DB or GitHub.
+- Frontend: React (JS only), Bootstrap 5, custom CSS, Vite, Axios. All API calls go through the one Axios instance in `frontend/src/api.js`. No TS, Tailwind, UI kits or router libraries.
+- Backend: Node/Express ESM with `express`, `pg`, `zod` and `@octokit/core` (GitHub only via `src/integrations/github/client.js`). No ORMs, no second database, no search/vector/graph engines. Layout: `src/{config,middlewares,utils,integrations,modules/<area>}`. Helpers use named exports; routers, `app.js` and `config/env.js` use a default export. SQL lives in `*.repository.js` / `*.service.js` or short route files and is always parameterised.
+- AI: optional `ai-service/` (FastAPI + Pydantic + HTTPX). `AI_PROVIDER=none` (default) | `ollama` (loopback URL, pinned model) | `claude` (needs `CLAUDE_APPROVED=1`). Never an automatic fallback. AI never decides eligibility, skill fit, availability, ranking or any business outcome. No LangChain, embeddings, vector DBs, training or agents. The AI service never talks to the DB or GitHub.
+- No Docker (user decision 2026-12-19): everything runs on local Node, Python and PostgreSQL.
 
 ## Rules
 - Unknown is not false: store NULL or `unknown`, never guess.

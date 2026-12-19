@@ -15,7 +15,7 @@ Errors: `{ "error": { "code", "message", "details?" } }`. Non-GET requests need 
 | GET 🔒 | `/users/me/export` | all stored user data (JSON download) |
 | GET | `/repositories` | tracked repos + `lastSync` |
 | GET | `/recommendations?skills=a,b&seed=&limit=&includeOccupied=0\|1` | ranked items with `score`, `factors`, `match`, `interest`; signed-in users default to profile skills |
-| GET | `/issues/search?q=&skills=&availability=&labelled=any\|labelled\|unlabelled&repository=&page=&pageSize=` | PostgreSQL FTS |
+| GET | `/issues/search?q=&skills=&availability=&labelled=any\|labelled\|unlabelled&repository=&page=&pageSize=` | PostgreSQL FTS. List items have no `body`; `GET /issues/:id` includes it |
 | GET | `/issues/:id?skills=` | issue + `match` + `availabilityRefresh {stale, error?}` |
 | POST | `/issues/:id/availability/refresh` | forced re-check (rate-limited) |
 | GET | `/issues/:id/evidence?refresh=1` | `{ evidence[], guidance, warnings[] }` (refresh only when signed in) |

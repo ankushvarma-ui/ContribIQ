@@ -1,14 +1,15 @@
+// The signed-in user's own profile: read, update, export, delete.
 import { Router } from 'express';
 import { z } from 'zod';
-import validate from '../../middlewares/validation.middleware.js';
 import { requireAuth, SESSION_COOKIE } from '../../middlewares/auth.middleware.js';
+import { validate } from '../../middlewares/validation.middleware.js';
 import { skillKeys, contributionTypes } from '../../config/taxonomy.js';
 import * as users from './users.service.js';
 
 const router = Router();
 router.use(requireAuth);
 
-export const profileSchema = z.object({
+const profileSchema = z.object({
   skills: z.array(z.string().refine((k) => skillKeys.has(k), 'Unknown skill')).max(40).transform((a) => [...new Set(a)]),
   experience: z.enum(['beginner', 'intermediate', 'advanced']),
   contribution_types: z.array(z.enum(contributionTypes)).max(contributionTypes.length).transform((a) => [...new Set(a)]),

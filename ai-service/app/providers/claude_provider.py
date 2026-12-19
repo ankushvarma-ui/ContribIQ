@@ -1,24 +1,25 @@
+"""Claude via the official SDK. Optional and off by default: used only when AI_PROVIDER=claude and CLAUDE_APPROVED=1."""
 import anthropic
 
-from app.providers.base import LlmProvider, ProviderError
+from app.providers.base import ProviderError
 from app.schemas.response import LlmReport
 
 
-class AnthropicProvider(LlmProvider):
+class ClaudeProvider:
     """Claude via the official SDK. Credentials come from ANTHROPIC_API_KEY (or an `ant auth login` profile)."""
 
-    name = "anthropic"
+    name = "claude"
 
-    def __init__(self, model: str, use_refusal_fallback: bool = True, client: anthropic.AsyncAnthropic | None = None):
+    def __init__(self, model: str, use_refusal_fallback: bool = True, client=None):
         self.model = model
         self.use_refusal_fallback = use_refusal_fallback
-        # SDK retries transient errors itself (max_retries); keep it small so the request deadline holds.
+        # The SDK retries transient errors itself; keep it to one retry so our deadline holds.
         self.client = client or anthropic.AsyncAnthropic(max_retries=1)
 
     async def generate_report(self, system_prompt: str, user_prompt: str, timeout_s: float) -> LlmReport:
         extra = {}
         if self.use_refusal_fallback:
-            # Server-side refusal fallback: the API re-runs a declined request on a fallback model.
+            # If the model declines, the API re-runs the request on a fallback model.
             extra = {"extra_headers": {"anthropic-beta": "server-side-fallback-2026-07-01"}, "extra_body": {"fallbacks": "default"}}
         try:
             response = await self.client.messages.parse(
@@ -40,7 +41,7 @@ class AnthropicProvider(LlmProvider):
             raise ProviderError(f"LLM returned HTTP {e.status_code}") from e
         except anthropic.APIConnectionError as e:
             raise ProviderError("LLM unreachable") from e
-        except Exception as e:  # SDK parse/validation failure of the model output
+        except Exception as e:  # the SDK could not parse the model output into LlmReport
             raise ProviderError("LLM output could not be parsed") from e
 
         if response.stop_reason == "refusal":

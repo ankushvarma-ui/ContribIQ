@@ -1,6 +1,10 @@
+"""The fixed prompt. Third-party text is passed only as JSON data inside <untrusted_data>."""
 import json
 
 from app.schemas.request import AnalysisRequest
+
+# Change this when the prompt or report schema changes: the backend's report cache keys on it.
+PROMPT_VERSION = "prompt-2026-12-19"
 
 SYSTEM_PROMPT = """You help an open-source contributor understand a GitHub issue before they start working on it.
 
@@ -25,10 +29,7 @@ Rules:
 
 
 def build_user_prompt(req: AnalysisRequest) -> str:
-    payload = {
-        "issue": req.issue.model_dump(),
-        "evidence": [e.model_dump() for e in req.evidence],
-    }
-    # JSON-encode so third-party text cannot close the delimiter or forge structure.
+    payload = {"issue": req.issue.model_dump(), "evidence": [e.model_dump() for e in req.evidence]}
+    # JSON-encode so third-party text cannot close the tag or fake structure.
     data = json.dumps(payload, ensure_ascii=False).replace("</untrusted_data>", "<\\/untrusted_data>")
     return f"<untrusted_data>\n{data}\n</untrusted_data>\n\nProduce the structured analysis for this issue."

@@ -140,6 +140,8 @@ export default function IssueDetail({ id }) {
             <dt>Confirmed in the repository</dt><dd><SkillChips keys={issue.repository.skills} labels={skillLabels} empty="Unknown" /></dd>
             {match && <>
               <dt>Possible prerequisites (repository-level, not confirmed for this issue)</dt><dd><SkillChips keys={match.inferredPrerequisites} labels={skillLabels} variant="light" /></dd>
+              {(match.graphMatched?.length > 0 || match.graphRepoMatched?.length > 0) && <><dt>Related to your skills through the skill graph (a hint, not proof)</dt>
+                <dd>{[...match.graphMatched, ...match.graphRepoMatched].map((g) => `${g.path.map((k) => skillLabels[k] ?? k).join(' → ')} (weight ${g.weight})`).join('; ')}</dd></>}
               <dt>Mentioned but not in your skills</dt><dd><SkillChips keys={match.missingFromProfile} labels={skillLabels} variant="warning" empty="None" /></dd>
             </>}
           </dl>

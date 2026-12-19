@@ -1,80 +1,81 @@
-import db from '../../config/database.js';
-import gh, { GitHubRateLimitError } from '../../integrations/github/client.js';
-import { contentFileSchema } from '../../integrations/github/schemas.js';
+// Collects evidence for an issue (issue text, linked files, contribution guide, related PRs/issues) and caches it.
+import { query, withTransaction } from '../../config/database.js';
+import { ghGet, GitHubRateLimitError, contentFileSchema } from '../../integrations/github/client.js';
+import { extractFromIssue, snippetWindow, isSafeRepoPath, clip, buildGuidance } from './extract.js';
 import * as issues from '../issues/issues.repository.js';
-import { extractFromIssue, snippetWindow, isSafeRepoPath, clip } from './extract.js';
-import { buildGuidance } from './guidance.js';
 
 const MAX_SOURCE_BYTES = 300_000;
 const MAX_ITEMS = 25;
 const FRESH_MS = 24 * 3600 * 1000;
 
+/** Text of one repository file, or null if it is missing, too big or binary. */
 async function fetchText(fullName, path, ref) {
   if (!isSafeRepoPath(path)) return null;
-  const [owner, repo] = fullName.split('/');
   try {
-    const res = await gh.ghGet('/repos/{owner}/{repo}/contents/{path}', { owner, repo, path, ...(ref ? { ref } : {}) });
+    const res = await ghGet(`/repos/${fullName}/contents/${path}`, ref ? { ref } : {});
     const f = contentFileSchema.safeParse(res.data);
     if (!f.success || f.data.size > MAX_SOURCE_BYTES || f.data.encoding !== 'base64') return null;
     const text = Buffer.from(f.data.content ?? '', 'base64').toString('utf8');
-    if (text.includes('\u0000')) return null; // binary
+    if (text.includes('\u0000')) return null;
     return { text, html_url: f.data.html_url };
   } catch (err) {
     if (err instanceof GitHubRateLimitError) throw err;
-    return null; // 404 / failure => file unavailable, reported as missing evidence
+    return null; // reported to the user as "could not be retrieved"
   }
 }
 
+/** Commit SHA of the default branch, so snippets point at a fixed version of the file. */
 async function headSha(fullName, branch) {
   if (!branch) return null;
-  const [owner, repo] = fullName.split('/');
   try {
-    const res = await gh.ghGet('/repos/{owner}/{repo}/commits/{ref}', { owner, repo, ref: branch });
-    return typeof res.data?.sha === 'string' && /^[0-9a-f]{40}$/.test(res.data.sha) ? res.data.sha : null;
+    const res = await ghGet(`/repos/${fullName}/commits/${encodeURIComponent(branch)}`);
+    return /^[0-9a-f]{40}$/.test(res.data?.sha ?? '') ? res.data.sha : null;
   } catch (err) {
     if (err instanceof GitHubRateLimitError) throw err;
     return null;
   }
 }
 
-/** Collect evidence for an issue. Issue-level evidence never needs GitHub; source evidence is best-effort. */
+/** Build the evidence list. remote=false uses only the issue text (no GitHub calls). */
 export async function collectEvidence(issue, { remote = true } = {}) {
   const items = [];
-  const add = (e) => { if (items.length < MAX_ITEMS) items.push({ ...e, evidence_key: `E${items.length + 1}`, excerpt: clip(e.excerpt) }); };
-  const ex = extractFromIssue(issue);
   const warnings = [];
+  const add = (e) => { if (items.length < MAX_ITEMS) items.push({ ...e, evidence_key: `E${items.length + 1}`, excerpt: clip(e.excerpt) }); };
+  const found = extractFromIssue(issue);
+  const url = issue.html_url;
 
-  add({ kind: 'issue_description', title: `Issue #${issue.number}: ${issue.title}`, source_url: issue.html_url, excerpt: issue.body?.trim() || '(empty issue body)' });
-  ex.errors.forEach((e) => add({ kind: 'error_message', title: 'Reported error', source_url: issue.html_url, excerpt: e }));
-  ex.stackFrames.slice(0, 5).forEach((f) => add({ kind: 'stack_frame', title: `Stack frame ${f.fn ?? '(anonymous)'}`, source_url: issue.html_url, excerpt: `${f.fn ?? ''} ${f.file}:${f.line}`.trim() }));
-  ex.codeBlocks.forEach((c) => add({ kind: 'code_block', title: 'Code sample from issue', source_url: issue.html_url, excerpt: c }));
-  ex.identifiers.forEach((id) => add({ kind: 'identifier', title: `Identifier ${id}`, source_url: issue.html_url, excerpt: id }));
+  add({ kind: 'issue_description', title: `Issue #${issue.number}: ${issue.title}`, source_url: url, excerpt: issue.body?.trim() || '(empty issue body)' });
+  for (const e of found.errors) add({ kind: 'error_message', title: 'Reported error', source_url: url, excerpt: e });
+  for (const f of found.stackFrames.slice(0, 5)) add({ kind: 'stack_frame', title: `Stack frame ${f.fn ?? '(anonymous)'}`, source_url: url, excerpt: `${f.fn ?? ''} ${f.file}:${f.line}`.trim() });
+  for (const c of found.codeBlocks) add({ kind: 'code_block', title: 'Code sample from issue', source_url: url, excerpt: c });
+  for (const id of found.identifiers) add({ kind: 'identifier', title: `Identifier ${id}`, source_url: url, excerpt: id });
 
-  let sha = null;
-  if (!remote) warnings.push('Sign in to collect source files and contribution guides from GitHub');
-  else try {
-    if (issue.repo_contributing_path && isSafeRepoPath(issue.repo_contributing_path)) {
-      const doc = await fetchText(issue.repo_full_name, issue.repo_contributing_path);
-      if (doc) add({ kind: 'contributing_doc', title: `Contribution guide (${issue.repo_contributing_path})`, source_url: doc.html_url ?? issue.repo_html_url, path: issue.repo_contributing_path, excerpt: doc.text });
-    }
-    if (ex.files.length) {
-      sha = await headSha(issue.repo_full_name, issue.repo_default_branch);
-      for (const f of ex.files.slice(0, 3)) {
+  if (!remote) {
+    warnings.push('Sign in to collect source files and contribution guides from GitHub');
+  } else {
+    try {
+      const docPath = issue.repo_contributing_path;
+      if (docPath && isSafeRepoPath(docPath)) {
+        const doc = await fetchText(issue.repo_full_name, docPath);
+        if (doc) add({ kind: 'contributing_doc', title: `Contribution guide (${docPath})`, source_url: doc.html_url ?? issue.repo_html_url, path: docPath, excerpt: doc.text });
+      }
+      const sha = found.files.length ? await headSha(issue.repo_full_name, issue.repo_default_branch) : null;
+      for (const f of found.files.slice(0, 3)) {
         const src = await fetchText(issue.repo_full_name, f.path, sha ?? undefined);
         if (!src) { warnings.push(`Referenced file ${f.path} could not be retrieved`); continue; }
-        const win = snippetWindow(src.text, { line: f.line, identifiers: ex.identifiers });
         const base = `${issue.repo_html_url}/blob/${sha ?? issue.repo_default_branch}/${f.path}`;
+        const win = snippetWindow(src.text, { line: f.line, identifiers: found.identifiers });
         if (win) {
           add({ kind: 'source_snippet', title: `${f.path} lines ${win.line_start}-${win.line_end}`, source_url: `${base}#L${win.line_start}-L${win.line_end}`, commit_sha: sha, path: f.path, line_start: win.line_start, line_end: win.line_end, excerpt: win.excerpt });
         } else {
-          const head = src.text.split('\n').slice(0, 15).join('\n');
-          add({ kind: 'file_reference', title: `${f.path} (referenced in issue)`, source_url: base, commit_sha: sha, path: f.path, line_start: 1, line_end: Math.min(15, src.text.split('\n').length), excerpt: head });
+          const lines = src.text.split('\n');
+          add({ kind: 'file_reference', title: `${f.path} (referenced in issue)`, source_url: base, commit_sha: sha, path: f.path, line_start: 1, line_end: Math.min(15, lines.length), excerpt: lines.slice(0, 15).join('\n') });
         }
       }
+    } catch (err) {
+      if (!(err instanceof GitHubRateLimitError)) throw err;
+      warnings.push('GitHub rate limit reached; source and documentation evidence may be incomplete');
     }
-  } catch (err) {
-    if (!(err instanceof GitHubRateLimitError)) throw err;
-    warnings.push('GitHub rate limit reached; source and documentation evidence may be incomplete');
   }
 
   const activity = await issues.getActivity(issue.id);
@@ -92,7 +93,9 @@ export async function collectEvidence(issue, { remote = true } = {}) {
 }
 
 async function storeEvidence(issueId, items) {
-  await db.withTransaction(async (c) => {
+  await withTransaction(async (c) => {
+    // Two users refreshing the same issue at once would otherwise interleave DELETE/INSERT and break the unique keys.
+    await c.query('SELECT pg_advisory_xact_lock($1)', [issueId]);
     await c.query('DELETE FROM issue_evidence WHERE issue_id=$1', [issueId]);
     for (const e of items) {
       await c.query(
@@ -104,22 +107,25 @@ async function storeEvidence(issueId, items) {
   });
 }
 
-export async function loadEvidence(issueId) {
-  const { rows } = await db.query(
+async function loadEvidence(issueId) {
+  const { rows } = await query(
     `SELECT evidence_key, kind, title, source_url, commit_sha, path, line_start, line_end, excerpt, collected_at
-       FROM issue_evidence WHERE issue_id=$1 ORDER BY id`, [issueId]);
+       FROM issue_evidence WHERE issue_id=$1 ORDER BY id`,
+    [issueId],
+  );
   return rows;
 }
 
-/** Cached evidence (<24h) or a fresh collection; returns evidence plus non-AI guidance. */
+/** Cached evidence if under 24h old, else a fresh collection. Always includes the non-AI guidance. */
 export async function getEvidence(issue, { refresh = false, remote = true } = {}) {
   let items = await loadEvidence(issue.id);
   let warnings = [];
   const stale = !items.length || Date.now() - new Date(items[0].collected_at) > FRESH_MS;
   if (!remote && stale) {
-    // Anonymous: issue-level evidence only, computed locally and not stored (no GitHub calls).
+    // Signed-out users: issue text only, computed here and not saved (no GitHub calls).
     const local = await collectEvidence(issue, { remote: false });
-    return { evidence: local.items.map((e) => ({ ...e, collected_at: new Date().toISOString() })), warnings: local.warnings, guidance: buildGuidance(local.items, issue) };
+    const now = new Date().toISOString();
+    return { evidence: local.items.map((e) => ({ ...e, collected_at: now })), warnings: local.warnings, guidance: buildGuidance(local.items, issue) };
   }
   if (refresh || stale) {
     const fresh = await collectEvidence(issue);
